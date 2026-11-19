@@ -160,6 +160,56 @@ const safeUuid = (str?: string): string | null => {
   return isUuid(str) ? (str as string) : null;
 };
 
+const safeLocalStorageSet = (key: string, value: string): void => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {
+    console.warn(`Aviso de cuota/acceso en localStorage para "${key}":`, err);
+    if (key !== 'app_service_orders') {
+      try {
+        localStorage.removeItem('app_service_orders');
+        localStorage.setItem(key, value);
+      } catch {}
+    }
+  }
+};
+
+const stripHeavyMediaForCache = (ordersList: ServiceOrder[]): ServiceOrder[] =>
+  (Array.isArray(ordersList) ? ordersList : []).map(o => ({
+    ...o,
+    diagnosticPhotos: (o.diagnosticPhotos || []).filter(
+      p => typeof p === 'string' && !p.startsWith('data:') && p.length < 2000
+    ),
+    solutionPhotos: (o.solutionPhotos || []).filter(
+      p => typeof p === 'string' && !p.startsWith('data:') && p.length < 2000
+    ),
+    clientSignature:
+      o.clientSignature && !o.clientSignature.startsWith('data:') && o.clientSignature.length < 2000
+        ? o.clientSignature
+        : undefined,
+    requestedParts: Array.isArray(o.requestedParts)
+      ? o.requestedParts.map(rp => ({
+          ...rp,
+          photoUrl:
+            rp.photoUrl && !rp.photoUrl.startsWith('data:') && rp.photoUrl.length < 2000
+              ? rp.photoUrl
+              : undefined
+        }))
+      : []
+  }));
+
+const safeSaveOrdersCache = (ordersList: ServiceOrder[]): void => {
+  try {
+    const lightweight = stripHeavyMediaForCache(ordersList);
+    localStorage.setItem('app_service_orders', JSON.stringify(lightweight));
+  } catch (err) {
+    console.warn('Aviso de cuota en localStorage al cachear órdenes (se mantiene solo en memoria):', err);
+    try {
+      localStorage.removeItem('app_service_orders');
+    } catch {}
+  }
+};
+
 export const normalizeStr = (str?: string | null): string =>
   (str || '')
     .normalize('NFD')
@@ -574,7 +624,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTelemetryLogs(prev => {
       const next = [newRecord, ...prev].slice(0, 30);
       try {
-        localStorage.setItem('app_supabase_telemetry_logs', JSON.stringify(next));
+        safeLocalStorageSet('app_supabase_telemetry_logs', JSON.stringify(next));
       } catch {}
       return next;
     });
@@ -686,70 +736,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const realtimeChannelRef = useRef<any>(null);
 
-  // Sync state to localStorage
+  // Sync state to localStorage safely (never throws QuotaExceededError)
   useEffect(() => {
-    localStorage.setItem('app_active_role', activeRole);
+    safeLocalStorageSet('app_active_role', activeRole);
   }, [activeRole]);
 
   useEffect(() => {
-    localStorage.setItem('app_office_subtab', officeSubTab);
+    safeLocalStorageSet('app_office_subtab', officeSubTab);
   }, [officeSubTab]);
 
   useEffect(() => {
-    localStorage.setItem('app_owner_subtab', ownerSubTab);
+    safeLocalStorageSet('app_owner_subtab', ownerSubTab);
   }, [ownerSubTab]);
 
   useEffect(() => {
     if (selectedClientOrderFolio) {
-      localStorage.setItem('app_client_selected_folio', selectedClientOrderFolio);
+      safeLocalStorageSet('app_client_selected_folio', selectedClientOrderFolio);
     }
   }, [selectedClientOrderFolio]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('app_service_orders', JSON.stringify(orders));
-    } catch (err) {
-      console.warn('Alerta de cuota en localStorage al guardar órdenes, guardando snapshot ligero:', err);
-      try {
-        const lightweight = orders.map(o => ({
-          ...o,
-          diagnosticPhotos: (o.diagnosticPhotos || []).slice(0, 3).map(p => p.length > 50000 ? p.slice(0, 100) : p),
-          solutionPhotos: (o.solutionPhotos || []).slice(0, 3).map(p => p.length > 50000 ? p.slice(0, 100) : p)
-        }));
-        localStorage.setItem('app_service_orders', JSON.stringify(lightweight));
-      } catch {}
-    }
+    safeSaveOrdersCache(orders);
   }, [orders]);
 
   useEffect(() => {
-    localStorage.setItem('app_clients', JSON.stringify(clients));
+    safeLocalStorageSet('app_clients', JSON.stringify(clients));
   }, [clients]);
 
   useEffect(() => {
-    localStorage.setItem('app_spare_parts', JSON.stringify(spareParts));
+    safeLocalStorageSet('app_spare_parts', JSON.stringify(spareParts));
   }, [spareParts]);
 
   useEffect(() => {
-    localStorage.setItem('app_business_services', JSON.stringify(services));
+    safeLocalStorageSet('app_business_services', JSON.stringify(services));
   }, [services]);
 
   useEffect(() => {
-    localStorage.setItem('app_technicians', JSON.stringify(technicians));
+    safeLocalStorageSet('app_technicians', JSON.stringify(technicians));
   }, [technicians]);
 
   useEffect(() => {
-    localStorage.setItem('app_system_users', JSON.stringify(systemUsers));
+    safeLocalStorageSet('app_system_users', JSON.stringify(systemUsers));
   }, [systemUsers]);
 
   useEffect(() => {
-    localStorage.setItem('app_notifications', JSON.stringify(notifications.slice(0, 50)));
+    safeLocalStorageSet('app_notifications', JSON.stringify(notifications.slice(0, 50)));
   }, [notifications]);
 
   useEffect(() => {
     if (currentUser) {
-      localStorage.setItem('app_current_user', JSON.stringify(currentUser));
+      safeLocalStorageSet('app_current_user', JSON.stringify(currentUser));
     } else {
-      localStorage.removeItem('app_current_user');
+      try {
+        localStorage.removeItem('app_current_user');
+      } catch {}
     }
   }, [currentUser]);
 
@@ -1001,7 +1041,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const fetchedUsers = Array.from(allUsersMap.values()).filter(u => !forbiddenDemoNames.has(u.name.toLowerCase()));
       if (fetchedUsers.length > 0) {
         setSystemUsers(fetchedUsers);
-        localStorage.setItem('app_system_users', JSON.stringify(fetchedUsers));
+        safeLocalStorageSet('app_system_users', JSON.stringify(fetchedUsers));
 
         // Re-synchronize currentUser if their role or status was modified in Supabase
         if (currentUser) {
@@ -1022,12 +1062,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               status: dbMatch.status || currentUser.status
             };
             setCurrentUser(updatedCurrent);
-            localStorage.setItem('app_current_user', JSON.stringify(updatedCurrent));
+            safeLocalStorageSet('app_current_user', JSON.stringify(updatedCurrent));
 
             // Auto switch activeRole view to match new role
             if (activeRole !== 'home') {
               setActiveRole(dbMatch.role);
-              localStorage.setItem('app_active_role', dbMatch.role);
+              safeLocalStorageSet('app_active_role', dbMatch.role);
             }
           }
         }
@@ -1072,7 +1112,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           t => !forbiddenDemoNames.has(t.name.toLowerCase()) && t.status !== 'Inactivo'
         );
         const finalTechs = merged.length > 0 ? merged : (fetchedTechs.length > 0 ? fetchedTechs : prev);
-        localStorage.setItem('app_technicians', JSON.stringify(finalTechs));
+        safeLocalStorageSet('app_technicians', JSON.stringify(finalTechs));
         return finalTechs;
       });
 
@@ -1151,7 +1191,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const existingIds = new Set(mappedClients.map(c => c.id));
         const localOnly = prev.filter(c => !existingIds.has(c.id));
         const combined = [...mappedClients, ...localOnly];
-        localStorage.setItem('app_clients', JSON.stringify(combined));
+        safeLocalStorageSet('app_clients', JSON.stringify(combined));
         return combined;
       });
     }
@@ -1285,7 +1325,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const dbFolios = new Set(mergedList.map(o => o.folio).filter(Boolean));
           const unsavedLocal = prev.filter(o => o && !dbIds.has(o.id) && (!o.folio || !dbFolios.has(o.folio)));
           const combined = [...mergedList, ...unsavedLocal];
-          localStorage.setItem('app_service_orders', JSON.stringify(combined));
+          safeSaveOrdersCache(combined);
           return combined;
         });
       } else if (oErr) {
@@ -1325,7 +1365,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const existingCodes = new Set(mappedParts.map(p => p.code));
           const localOnly = prev.filter(p => !existingCodes.has(p.code));
           const combined = [...mappedParts, ...localOnly];
-          localStorage.setItem('app_spare_parts', JSON.stringify(combined));
+          safeLocalStorageSet('app_spare_parts', JSON.stringify(combined));
           return combined;
         });
       }
@@ -1353,7 +1393,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const existingCodes = new Set(mappedServices.map(s => s.code));
           const localOnly = prev.filter(s => !existingCodes.has(s.code));
           const combined = [...mappedServices, ...localOnly];
-          localStorage.setItem('app_business_services', JSON.stringify(combined));
+          safeLocalStorageSet('app_business_services', JSON.stringify(combined));
           return combined;
         });
       }
@@ -1398,7 +1438,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const existingIds = new Set(mappedExpenses.map(e => e.id));
           const localOnly = prev.filter(e => !existingIds.has(e.id));
           const combined = [...mappedExpenses, ...localOnly];
-          localStorage.setItem('app_operating_expenses', JSON.stringify(combined));
+          safeLocalStorageSet('app_operating_expenses', JSON.stringify(combined));
           return combined;
         });
       }
@@ -1470,7 +1510,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const incomingFolios = new Set(cleanList.map(o => o.folio).filter(Boolean));
       const remainingPrev = prev.filter(p => !incomingIds.has(p.id) && (!p.folio || !incomingFolios.has(p.folio)));
       const merged = [...cleanList, ...remainingPrev];
-      localStorage.setItem('app_service_orders', JSON.stringify(merged));
+      safeSaveOrdersCache(merged);
       return merged;
     });
 
@@ -1598,7 +1638,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('app_operating_expenses', JSON.stringify(expenses));
+    safeLocalStorageSet('app_operating_expenses', JSON.stringify(expenses));
   }, [expenses]);
 
   const NOTIFICATION_SOUND_URL = 'https://battwitnhrezwotkcvbc.supabase.co/storage/v1/object/public/sonidos/freesound_community-success-48018.mp3';
@@ -2414,7 +2454,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           timeline: [...ord.timeline, newTimelineItem]
         };
       });
-      localStorage.setItem('app_service_orders', JSON.stringify(next));
+      safeSaveOrdersCache(next);
       return next;
     });
 
@@ -2531,7 +2571,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ]
         };
       });
-      localStorage.setItem('app_service_orders', JSON.stringify(next));
+      safeSaveOrdersCache(next);
       return next;
     });
 
@@ -3191,7 +3231,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return ord;
       });
-      localStorage.setItem('app_service_orders', JSON.stringify(updated));
+      safeSaveOrdersCache(updated);
       return updated;
     });
 
@@ -3273,7 +3313,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             };
           });
 
-          localStorage.setItem('app_clients', JSON.stringify(updatedClients));
+          safeLocalStorageSet('app_clients', JSON.stringify(updatedClients));
           return updatedClients;
         });
       }
@@ -3582,7 +3622,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const updated = deduplicateTechnicians([...technicians, newTech]);
     setTechnicians(updated);
-    localStorage.setItem('app_technicians', JSON.stringify(updated));
+    safeLocalStorageSet('app_technicians', JSON.stringify(updated));
     try {
       await supabase.from('technicians').insert({
         name: newTech.name,
@@ -3657,7 +3697,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (!targetEmail || t.email?.trim().toLowerCase() !== targetEmail)
     );
     setTechnicians(updatedTechs);
-    localStorage.setItem('app_technicians', JSON.stringify(updatedTechs));
+    safeLocalStorageSet('app_technicians', JSON.stringify(updatedTechs));
 
     const updatedUsers = systemUsers.filter(
       u =>
@@ -3666,7 +3706,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (!targetEmail || u.email?.trim().toLowerCase() !== targetEmail)
     );
     setSystemUsers(updatedUsers);
-    localStorage.setItem('app_system_users', JSON.stringify(updatedUsers));
+    safeLocalStorageSet('app_system_users', JSON.stringify(updatedUsers));
 
     // 2. Cascade delete in Supabase tables
     try {
@@ -3878,7 +3918,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSystemUsers(prev => {
       const filtered = prev.filter(u => u && (u.email || '').toLowerCase() !== userEmail && (u.username || '').toLowerCase() !== userUsername);
       const updated = [...filtered, newUser];
-      localStorage.setItem('app_system_users', JSON.stringify(updated));
+      safeLocalStorageSet('app_system_users', JSON.stringify(updated));
       return updated;
     });
 
@@ -3898,7 +3938,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             status: 'Activo'
           }
         ];
-        localStorage.setItem('app_technicians', JSON.stringify(updatedTechs));
+        safeLocalStorageSet('app_technicians', JSON.stringify(updatedTechs));
         return updatedTechs;
       });
     }
@@ -4221,7 +4261,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return u;
       });
-      localStorage.setItem('app_system_users', JSON.stringify(next));
+      safeLocalStorageSet('app_system_users', JSON.stringify(next));
       return next;
     });
 
@@ -4263,12 +4303,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedCurrent.password = userData.password.trim();
           }
           setCurrentUser(updatedCurrent);
-          localStorage.setItem('app_current_user', JSON.stringify(updatedCurrent));
+          safeLocalStorageSet('app_current_user', JSON.stringify(updatedCurrent));
 
           // Adjust active module view
           if (activeRole !== 'home') {
             setActiveRole(effectiveRole);
-            localStorage.setItem('app_active_role', effectiveRole);
+            safeLocalStorageSet('app_active_role', effectiveRole);
           }
         }
 
@@ -4414,7 +4454,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (!targetEmail || u.email?.trim().toLowerCase() !== targetEmail)
     );
     setSystemUsers(updatedUsers);
-    localStorage.setItem('app_system_users', JSON.stringify(updatedUsers));
+    safeLocalStorageSet('app_system_users', JSON.stringify(updatedUsers));
 
     // Also remove from technicians
     const updatedTechs = technicians.filter(
@@ -4424,7 +4464,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (!targetEmail || t.email?.trim().toLowerCase() !== targetEmail)
     );
     setTechnicians(updatedTechs);
-    localStorage.setItem('app_technicians', JSON.stringify(updatedTechs));
+    safeLocalStorageSet('app_technicians', JSON.stringify(updatedTechs));
 
     try {
       if (isUuid(id)) {
@@ -4567,20 +4607,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentUser(null);
     setActiveRole('home');
     localStorage.removeItem('app_current_user');
-    localStorage.setItem('app_active_role', 'home');
+    safeLocalStorageSet('app_active_role', 'home');
   };
 
   const clearSampleData = async () => {
-    localStorage.setItem('app_service_orders', JSON.stringify([]));
-    localStorage.setItem('app_clients', JSON.stringify([]));
-    localStorage.setItem('app_spare_parts', JSON.stringify([]));
-    localStorage.setItem('app_technicians', JSON.stringify([]));
-    localStorage.setItem('app_operating_expenses', JSON.stringify([]));
+    safeSaveOrdersCache([]);
+    safeLocalStorageSet('app_clients', JSON.stringify([]));
+    safeLocalStorageSet('app_spare_parts', JSON.stringify([]));
+    safeLocalStorageSet('app_technicians', JSON.stringify([]));
+    safeLocalStorageSet('app_operating_expenses', JSON.stringify([]));
 
     // Keep only current logged-in user or active admin, remove sample/demo accounts
     const activeAdmin = currentUser || systemUsers.find(u => (u.email || '').toLowerCase().includes('haroldo')) || null;
     const remainingUsers = activeAdmin ? [activeAdmin] : [];
-    localStorage.setItem('app_system_users', JSON.stringify(remainingUsers));
+    safeLocalStorageSet('app_system_users', JSON.stringify(remainingUsers));
 
     setOrders([]);
     setClients([]);
@@ -4621,12 +4661,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resetToDemoData = () => {
-    localStorage.setItem('app_service_orders', JSON.stringify(INITIAL_ORDERS));
-    localStorage.setItem('app_clients', JSON.stringify(INITIAL_CLIENTS));
-    localStorage.setItem('app_spare_parts', JSON.stringify(INITIAL_SPARE_PARTS));
-    localStorage.setItem('app_business_services', JSON.stringify(INITIAL_SERVICES));
-    localStorage.setItem('app_system_users', JSON.stringify(INITIAL_USERS));
-    localStorage.setItem('app_operating_expenses', JSON.stringify(INITIAL_EXPENSES));
+    safeSaveOrdersCache(INITIAL_ORDERS);
+    safeLocalStorageSet('app_clients', JSON.stringify(INITIAL_CLIENTS));
+    safeLocalStorageSet('app_spare_parts', JSON.stringify(INITIAL_SPARE_PARTS));
+    safeLocalStorageSet('app_business_services', JSON.stringify(INITIAL_SERVICES));
+    safeLocalStorageSet('app_system_users', JSON.stringify(INITIAL_USERS));
+    safeLocalStorageSet('app_operating_expenses', JSON.stringify(INITIAL_EXPENSES));
 
     setOrders(INITIAL_ORDERS);
     setClients(INITIAL_CLIENTS);

@@ -86,8 +86,6 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, isOpen, o
     }
   }, [isOpen, order]);
 
-  if (!isOpen) return null;
-
   // Deduplicate technicians list and merge tech users from systemUsers
   const uniqueTechs: Technician[] = useMemo(() => {
     const rawList: Technician[] = [...technicians];
@@ -125,6 +123,8 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, isOpen, o
         !['tecnico 1', 'tecnico 2', 'técnico 1', 'técnico 2'].includes(t.name.toLowerCase().trim())
     );
   }, [technicians, systemUsers, order.technicianId, order.technicianName]);
+
+  if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

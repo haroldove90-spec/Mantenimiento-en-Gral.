@@ -64,15 +64,19 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 export const saveCustomSupabaseConfig = (url: string, key: string) => {
   if (url && key) {
-    localStorage.setItem('custom_supabase_url', url.trim());
-    localStorage.setItem('custom_supabase_key', key.trim());
+    try {
+      localStorage.setItem('custom_supabase_url', url.trim());
+      localStorage.setItem('custom_supabase_key', key.trim());
+    } catch {}
     window.location.reload();
   }
 };
 
 export const resetSupabaseConfig = () => {
-  localStorage.removeItem('custom_supabase_url');
-  localStorage.removeItem('custom_supabase_key');
+  try {
+    localStorage.removeItem('custom_supabase_url');
+    localStorage.removeItem('custom_supabase_key');
+  } catch {}
   window.location.reload();
 };
 

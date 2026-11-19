@@ -175,7 +175,9 @@ export const TechMobileView: React.FC = () => {
   const handleSelectTechView = (val: string) => {
     if (isTechUser) return; // Strict lock: field technicians cannot inspect other technicians
     setActiveTechId(val);
-    localStorage.setItem('sij_tech_active_filter', val);
+    try {
+      localStorage.setItem('sij_tech_active_filter', val);
+    } catch {}
   };
 
   // Main Tab in Tech View: 'assigned' (Mis Trabajos) or 'unassigned' (Bolsa de Órdenes Disponibles)

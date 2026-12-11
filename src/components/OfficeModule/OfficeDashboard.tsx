@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp, deduplicateTechnicians, normalizeStr, getOrderClientInfo } from '../../context/AppContext';
 import { OrderStatus, ServiceOrder, normalizeOrderStatus, normalizeRole, Technician } from '../../types';
 import { CreateOrderModal } from './CreateOrderModal';
@@ -108,6 +108,7 @@ export const OfficeDashboard: React.FC = () => {
     toggleOrderActive,
     syncAllDataToSupabase,
     fetchSupabaseData,
+    fetchOrderMedia,
     importOrdersDirectly,
     supabaseStatus
   } = useApp();
@@ -288,6 +289,25 @@ export const OfficeDashboard: React.FC = () => {
   const [budgetOrder, setBudgetOrder] = useState<ServiceOrder | null>(null);
   const [pdfOrder, setPdfOrder] = useState<ServiceOrder | null>(null);
   const [detailOrder, setDetailOrder] = useState<ServiceOrder | null>(null);
+
+  useEffect(() => {
+    if (detailOrder?.id) {
+      void fetchOrderMedia(detailOrder.id);
+    }
+  }, [detailOrder?.id]);
+
+  useEffect(() => {
+    if (!detailOrder?.id) return;
+    const latest = orders.find(o => o.id === detailOrder.id);
+    if (
+      latest &&
+      (latest.diagnosticPhotos.length !== detailOrder.diagnosticPhotos.length ||
+        latest.solutionPhotos.length !== detailOrder.solutionPhotos.length ||
+        latest.clientSignature !== detailOrder.clientSignature)
+    ) {
+      setDetailOrder(latest);
+    }
+  }, [orders, detailOrder]);
 
   // Delete modal state
   const [orderToDelete, setOrderToDelete] = useState<ServiceOrder | null>(null);

@@ -57,12 +57,13 @@ export const TechMobileView: React.FC = () => {
     currentUser,
     updateOrderStatus,
     assignTechnician,
-    clearSampleData
+    clearSampleData,
+    fetchOrderMedia
   } = useApp();
 
   const isTechUser = normalizeRole(currentUser?.role) === 'tech';
 
-  // Identify logged in technician if user role is 'tech'
+  // Identify logged in technician if user role is 'tech' (STRICT exact match only)
   const loggedInTech = useMemo(() => {
     if (!currentUser || normalizeRole(currentUser.role) !== 'tech') return null;
     const curEmail = normalizeStr(currentUser.email);
@@ -75,13 +76,13 @@ export const TechMobileView: React.FC = () => {
         t =>
           (curId && (t.id === curId || t.userId === curId || t.user_id === curId)) ||
           (curEmail && t.email && normalizeStr(t.email) === curEmail) ||
-          (curName && t.name && (normalizeStr(t.name) === curName || normalizeStr(t.name).includes(curName) || curName.includes(normalizeStr(t.name)))) ||
-          (curUser && t.name && (normalizeStr(t.name) === curUser || normalizeStr(t.name).includes(curUser) || curUser.includes(normalizeStr(t.name))))
+          (curName && t.name && normalizeStr(t.name) === curName) ||
+          (curUser && t.name && normalizeStr(t.name) === curUser)
       ) || null
     );
   }, [currentUser, technicians]);
 
-  // Collect all valid IDs and name variations for the logged in technician to strictly prevent leaking other folios
+  // Collect all valid IDs and exact name variations for the logged in technician to strictly prevent leaking other folios
   const myTechIds = useMemo(() => {
     const ids: string[] = [];
     if (currentUser?.id) ids.push(currentUser.id);
@@ -93,13 +94,17 @@ export const TechMobileView: React.FC = () => {
     const curName = normalizeStr(currentUser?.name);
     const curUser = normalizeStr(currentUser?.username);
     const curId = currentUser?.id;
+    const loggedInName = normalizeStr(loggedInTech?.name);
 
     technicians.forEach(t => {
+      const tName = normalizeStr(t.name);
+      const tEmail = normalizeStr(t.email);
       const match =
         (curId && (t.id === curId || t.userId === curId || t.user_id === curId)) ||
-        (curEmail && t.email && normalizeStr(t.email) === curEmail) ||
-        (curName && t.name && (normalizeStr(t.name) === curName || normalizeStr(t.name).includes(curName) || curName.includes(normalizeStr(t.name)))) ||
-        (curUser && t.name && (normalizeStr(t.name) === curUser || normalizeStr(t.name).includes(curUser) || curUser.includes(normalizeStr(t.name))));
+        (curEmail && tEmail && tEmail === curEmail) ||
+        (curName && tName && tName === curName) ||
+        (loggedInName && tName && tName === loggedInName) ||
+        (curUser && tName && tName === curUser);
 
       if (match) {
         if (!ids.includes(t.id)) ids.push(t.id);
@@ -109,11 +114,15 @@ export const TechMobileView: React.FC = () => {
     });
 
     systemUsers.forEach(u => {
+      const uName = normalizeStr(u.name);
+      const uEmail = normalizeStr(u.email);
+      const uUser = normalizeStr(u.username);
       const match =
         (curId && u.id === curId) ||
-        (curEmail && u.email && normalizeStr(u.email) === curEmail) ||
-        (curUser && u.username && normalizeStr(u.username) === curUser) ||
-        (curName && u.name && (normalizeStr(u.name) === curName || normalizeStr(u.name).includes(curName) || curName.includes(normalizeStr(u.name))));
+        (curEmail && uEmail && uEmail === curEmail) ||
+        (curUser && uUser && uUser === curUser) ||
+        (curName && uName && uName === curName) ||
+        (loggedInName && uName && uName === loggedInName);
 
       if (match && !ids.includes(u.id)) {
         ids.push(u.id);
@@ -201,8 +210,22 @@ export const TechMobileView: React.FC = () => {
   const [execOrder, setExecOrder] = useState<ServiceOrder | null>(null);
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
 
-  // Check whether an order belongs to the current logged-in technician
+  useEffect(() => {
+    if (diagOrder?.id) {
+      void fetchOrderMedia(diagOrder.id);
+    }
+  }, [diagOrder?.id]);
+
+  useEffect(() => {
+    if (execOrder?.id) {
+      void fetchOrderMedia(execOrder.id);
+    }
+  }, [execOrder?.id]);
+
+  // Strict check whether an order belongs to the current logged-in technician (NO loose token/substring matching)
   const isOrderAssignedToMe = useMemo(() => {
+    const curEmailNorm = normalizeStr(currentUser?.email);
+
     return (o: ServiceOrder): boolean => {
       const orderTechId = (o.technicianId || '').trim();
       const orderTechName = normalizeStr(o.technicianName);
@@ -231,47 +254,39 @@ export const TechMobileView: React.FC = () => {
         return false;
       }
 
-      // 1. Direct ID match: order's techId matches any of my registered technician/user IDs
-      if (orderTechId && myTechIds.includes(orderTechId)) {
-        return true;
-      }
-
-      // 2. Direct Name match
-      if (orderTechName && myTechNames.includes(orderTechName)) {
-        return true;
-      }
-
-      // 3. Name containment and word token matching (e.g. "Carlos" matches "Carlos Mendoza")
-      const matchesPartialName = myTechNames.some(myN => {
-        if (!myN || !orderTechName) return false;
-        if (myN.length >= 3 && (orderTechName.includes(myN) || myN.includes(orderTechName))) {
+      // 1. Strict ID check when the order has a valid technicianId
+      if (!isUnassignedId) {
+        if (myTechIds.includes(orderTechId)) {
           return true;
         }
-        const myTokens = myN.split(/\s+/).filter(t => t.length >= 3);
-        const orderTokens = orderTechName.split(/\s+/).filter(t => t.length >= 3);
-        return myTokens.some(tok => orderTokens.includes(tok));
-      });
-
-      if (matchesPartialName) {
-        return true;
-      }
-
-      // 4. Resolve via linked technician profile
-      if (orderTechId) {
-        const linkedTech = technicians.find(t => t.id === orderTechId);
+        // Check if this technicianId belongs to a known technician profile
+        const linkedTech = technicians.find(
+          t => t.id === orderTechId || t.userId === orderTechId || t.user_id === orderTechId
+        );
         if (linkedTech) {
           const ltNameNorm = normalizeStr(linkedTech.name);
-          if (ltNameNorm && myTechNames.includes(ltNameNorm)) return true;
-          if (linkedTech.userId && myTechIds.includes(linkedTech.userId)) return true;
-          if (linkedTech.user_id && myTechIds.includes(linkedTech.user_id)) return true;
+          const ltEmailNorm = normalizeStr(linkedTech.email);
+          const isMe =
+            myTechIds.includes(linkedTech.id) ||
+            Boolean(linkedTech.userId && myTechIds.includes(linkedTech.userId)) ||
+            Boolean(linkedTech.user_id && myTechIds.includes(linkedTech.user_id)) ||
+            Boolean(curEmailNorm && ltEmailNorm && ltEmailNorm === curEmailNorm) ||
+            Boolean(ltNameNorm && myTechNames.includes(ltNameNorm));
+          // Strictly honor the resolved technician profile (reject immediately if it belongs to someone else)
+          return isMe;
         }
       }
 
-      // 5. Email match fallback
+      // 2. Exact normalized full-name match (handles legacy rows where technician_id was null)
+      if (!isUnassignedName && myTechNames.includes(orderTechName)) {
+        return true;
+      }
+
+      // 3. Exact email match fallback
       if (
-        currentUser?.email &&
+        curEmailNorm &&
         (o as any).technicianEmail &&
-        normalizeStr((o as any).technicianEmail) === normalizeStr(currentUser.email)
+        normalizeStr((o as any).technicianEmail) === curEmailNorm
       ) {
         return true;
       }
@@ -289,23 +304,55 @@ export const TechMobileView: React.FC = () => {
 
     // For Office / Admin / Owner supervising the field module:
     if (activeTechId !== 'all') {
-      const targetTech = currentTech || technicians.find(t => t.id === activeTechId || t.userId === activeTechId || t.user_id === activeTechId);
+      const targetTech =
+        currentTech ||
+        technicians.find(t => t.id === activeTechId || t.userId === activeTechId || t.user_id === activeTechId);
+      const targetNameNorm = targetTech ? normalizeStr(targetTech.name) : '';
+      const targetEmailNorm = targetTech ? normalizeStr(targetTech.email) : '';
+
       const targetIds: string[] = [activeTechId];
       if (targetTech) {
         if (targetTech.id && !targetIds.includes(targetTech.id)) targetIds.push(targetTech.id);
         if (targetTech.userId && !targetIds.includes(targetTech.userId)) targetIds.push(targetTech.userId);
         if (targetTech.user_id && !targetIds.includes(targetTech.user_id)) targetIds.push(targetTech.user_id);
       }
-      const targetNameNorm = targetTech ? normalizeStr(targetTech.name) : '';
+      // Include duplicate DB rows that share the exact same technician name or email
+      technicians.forEach(t => {
+        const tName = normalizeStr(t.name);
+        const tEmail = normalizeStr(t.email);
+        if (
+          (targetNameNorm && tName === targetNameNorm) ||
+          (targetEmailNorm && tEmail === targetEmailNorm)
+        ) {
+          if (t.id && !targetIds.includes(t.id)) targetIds.push(t.id);
+          if (t.userId && !targetIds.includes(t.userId)) targetIds.push(t.userId);
+          if (t.user_id && !targetIds.includes(t.user_id)) targetIds.push(t.user_id);
+        }
+      });
 
       return orders.filter(o => {
-        if (o.technicianId && targetIds.includes(o.technicianId)) return true;
-        if (targetNameNorm && o.technicianName) {
-          const oNorm = normalizeStr(o.technicianName);
-          if (oNorm === targetNameNorm || oNorm.includes(targetNameNorm) || targetNameNorm.includes(oNorm)) return true;
-          const targetTokens = targetNameNorm.split(/\s+/).filter(t => t.length >= 3);
-          const orderTokens = oNorm.split(/\s+/).filter(t => t.length >= 3);
-          if (targetTokens.some(tok => orderTokens.includes(tok))) return true;
+        const orderTechId = (o.technicianId || '').trim();
+        const orderTechName = normalizeStr(o.technicianName);
+        const isUnassignedId =
+          !orderTechId ||
+          ['sin asignar', 'unassigned', 'none', 'null', 'undefined', '0'].includes(orderTechId.toLowerCase());
+
+        if (!isUnassignedId) {
+          if (targetIds.includes(orderTechId)) return true;
+          const linkedTech = technicians.find(
+            t => t.id === orderTechId || t.userId === orderTechId || t.user_id === orderTechId
+          );
+          if (linkedTech) {
+            return Boolean(
+              (targetNameNorm && normalizeStr(linkedTech.name) === targetNameNorm) ||
+              (targetEmailNorm && linkedTech.email && normalizeStr(linkedTech.email) === targetEmailNorm)
+            );
+          }
+        }
+
+        // Exact normalized full-name match only (no substring or partial word matching)
+        if (targetNameNorm && orderTechName && orderTechName === targetNameNorm) {
+          return true;
         }
         return false;
       });
@@ -1525,7 +1572,7 @@ export const TechMobileView: React.FC = () => {
       {/* DIAGNOSTIC MODAL */}
       {diagOrder && (
         <InspectionDiagnosticsModal
-          order={diagOrder}
+          order={orders.find(o => o.id === diagOrder.id) || diagOrder}
           isOpen={!!diagOrder}
           onClose={() => setDiagOrder(null)}
         />
@@ -1534,7 +1581,7 @@ export const TechMobileView: React.FC = () => {
       {/* EXECUTION & CLOSE MODAL */}
       {execOrder && (
         <ExecutionAndCloseModal
-          order={execOrder}
+          order={orders.find(o => o.id === execOrder.id) || execOrder}
           isOpen={!!execOrder}
           onClose={() => setExecOrder(null)}
         />

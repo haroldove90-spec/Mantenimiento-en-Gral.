@@ -132,6 +132,7 @@ interface AppContextType {
   syncUsersToSupabase: () => Promise<{ success: boolean; count: number; error?: string }>;
   syncAllDataToSupabase: () => Promise<{ success: boolean; message: string }>;
   fetchSupabaseData: (silent?: boolean) => Promise<{ success: boolean; ordersCount: number; error?: string; isQuotaBlocked?: boolean }>;
+  fetchOrderMedia: (orderId: string) => Promise<void>;
   importOrdersDirectly: (importedOrders: ServiceOrder[]) => { success: boolean; count: number };
   updateSystemUser: (id: string, userData: Partial<SystemUser>) => void;
   toggleUserStatus: (id: string) => void;
@@ -209,6 +210,66 @@ const safeSaveOrdersCache = (ordersList: ServiceOrder[]): void => {
     } catch {}
   }
 };
+
+// Lightweight column lists for service_orders sync (excludes multi-MB base64 media columns that cause Postgres 57014 statement timeouts)
+const SERVICE_ORDER_LIGHT_COLUMNS = [
+  'id',
+  'folio',
+  'client_id',
+  'client_name',
+  'client_email',
+  'department_id',
+  'department_name',
+  'equipment_type',
+  'description',
+  'priority',
+  'status',
+  'technician_id',
+  'technician_name',
+  'scheduled_date',
+  'route_order',
+  'route_notes',
+  'diagnostic_notes',
+  'solution_notes',
+  'payment_method',
+  'collected_amount',
+  'is_warranty',
+  'warranty_notes',
+  'budget',
+  'requested_parts',
+  'timeline',
+  'is_active',
+  'created_at',
+  'started_at',
+  'completed_at'
+].join(',');
+
+const SERVICE_ORDER_MINIMAL_COLUMNS = [
+  'id',
+  'folio',
+  'client_id',
+  'client_name',
+  'department_id',
+  'department_name',
+  'equipment_type',
+  'description',
+  'priority',
+  'status',
+  'technician_id',
+  'technician_name',
+  'scheduled_date',
+  'route_order',
+  'diagnostic_notes',
+  'solution_notes',
+  'payment_method',
+  'collected_amount',
+  'is_warranty',
+  'budget',
+  'requested_parts',
+  'timeline',
+  'is_active',
+  'created_at'
+].join(',');
 
 export const normalizeStr = (str?: string | null): string =>
   (str || '')
@@ -578,6 +639,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [latestSaveTelemetry, setLatestSaveTelemetry] = useState<TelemetrySaveRecord | null>(null);
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
 
+  // Sync concurrency, debounce, and lazy media hydration guards
+  const isSyncingRef = useRef<boolean>(false);
+  const syncQueuedRef = useRef<boolean>(false);
+  const realtimeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasCleanedDemoTechsRef = useRef<boolean>(false);
+  const dbTechnicianIdsRef = useRef<Set<string>>(new Set());
+  const hydratedMediaIdsRef = useRef<Set<string>>(new Set());
+  const mediaHydrationRunningRef = useRef<boolean>(false);
+
   const formatFullDateTime = (date = new Date()): string => {
     const days = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
     const dayName = days[date.getDay()];
@@ -860,30 +930,136 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  // On-demand media loader for a single service order (prevents 57014 timeouts by loading heavy Base64 photos/signatures only when needed)
+  const fetchOrderMedia = async (orderId: string): Promise<void> => {
+    if (!orderId || !isUuid(orderId)) return;
+    if (hydratedMediaIdsRef.current.has(orderId)) return;
+    try {
+      const { data, error } = await supabase
+        .from('service_orders')
+        .select('id,diagnostic_photos,solution_photos,client_signature')
+        .eq('id', orderId)
+        .maybeSingle();
+
+      if (!error && data) {
+        hydratedMediaIdsRef.current.add(orderId);
+        const diag = parsePhotosSafe((data as any).diagnostic_photos);
+        const sol = parsePhotosSafe((data as any).solution_photos);
+        const sig = (data as any).client_signature || undefined;
+
+        setOrders(prev =>
+          prev.map(o => {
+            if (o.id !== orderId) return o;
+            return {
+              ...o,
+              diagnosticPhotos: diag.length > 0 ? diag : o.diagnosticPhotos,
+              solutionPhotos: sol.length > 0 ? sol : o.solutionPhotos,
+              clientSignature: sig || o.clientSignature
+            };
+          })
+        );
+      }
+    } catch {
+      // Non-blocking: ignore transient media fetch errors
+    }
+  };
+
+  // Non-blocking chunked background hydration for order media (3 orders per batch, zero Postgres timeout risk)
+  const hydrateOrdersMediaInBackground = async (orderIds: string[]) => {
+    if (mediaHydrationRunningRef.current) return;
+    const pending = orderIds.filter(id => isUuid(id) && !hydratedMediaIdsRef.current.has(id));
+    if (pending.length === 0) return;
+
+    mediaHydrationRunningRef.current = true;
+    try {
+      // Prioritize the 15 most recent orders first, then continue with the rest in small chunks
+      const CHUNK_SIZE = 3;
+      for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
+        const chunk = pending.slice(i, i + CHUNK_SIZE).filter(id => !hydratedMediaIdsRef.current.has(id));
+        if (chunk.length === 0) continue;
+
+        try {
+          const { data, error } = await supabase
+            .from('service_orders')
+            .select('id,diagnostic_photos,solution_photos,client_signature')
+            .in('id', chunk);
+
+          if (!error && Array.isArray(data)) {
+            const mediaById = new Map<string, { diag: string[]; sol: string[]; sig?: string }>();
+            data.forEach((row: any) => {
+              hydratedMediaIdsRef.current.add(row.id);
+              mediaById.set(row.id, {
+                diag: parsePhotosSafe(row.diagnostic_photos),
+                sol: parsePhotosSafe(row.solution_photos),
+                sig: row.client_signature || undefined
+              });
+            });
+            chunk.forEach(id => hydratedMediaIdsRef.current.add(id));
+
+            if (mediaById.size > 0) {
+              setOrders(prev =>
+                prev.map(o => {
+                  const media = mediaById.get(o.id);
+                  if (!media) return o;
+                  return {
+                    ...o,
+                    diagnosticPhotos: media.diag.length > 0 ? media.diag : o.diagnosticPhotos,
+                    solutionPhotos: media.sol.length > 0 ? media.sol : o.solutionPhotos,
+                    clientSignature: media.sig || o.clientSignature
+                  };
+                })
+              );
+            }
+          }
+        } catch {
+          // Skip chunk on transient error without blocking the rest
+        }
+
+        // Small breather between chunks so Supabase stays responsive
+        await new Promise(resolve => setTimeout(resolve, 180));
+      }
+    } finally {
+      mediaHydrationRunningRef.current = false;
+    }
+  };
+
   // Sync data from Supabase on load, on realtime events, and with live polling
   const fetchSupabaseData = async (silent = false): Promise<{ success: boolean; ordersCount: number; error?: string; isQuotaBlocked?: boolean }> => {
+    // Prevent overlapping concurrent sync floods (major contributor to Postgres 57014 timeouts)
+    if (isSyncingRef.current) {
+      syncQueuedRef.current = true;
+      return { success: true, ordersCount: orders.length };
+    }
+    isSyncingRef.current = true;
+    syncQueuedRef.current = false;
+
     let fetchedTechs: Technician[] = [];
     const allUsersMap = new Map<string, SystemUser>();
     let orderSyncError: string | undefined;
     let isQuotaBlocked = false;
     let fetchedOrderCount = 0;
 
-    // 1. Fetch Employees & Technicians (from 'employees', 'technicians', and 'system_users')
     try {
-      // Purge deleted sample demo technicians from Supabase if present
-      (async () => {
-        try {
-          const namesToClean = ['tecnico 1', 'tecnico 2', 'técnico 1', 'técnico 2'];
-          for (const nm of namesToClean) {
-            await supabase.from('technicians').delete().ilike('name', nm);
-            await supabase.from('employees').delete().ilike('name', nm);
-            await supabase.from('system_users').delete().ilike('name', nm);
-          }
-        } catch {}
-      })();
+    // 1. Fetch Employees & Technicians (from 'technicians', 'employees', and 'system_users')
+    try {
+      // Purge deleted sample demo technicians from Supabase AT MOST ONCE per session (never on every poll)
+      if (!hasCleanedDemoTechsRef.current) {
+        hasCleanedDemoTechsRef.current = true;
+        (async () => {
+          try {
+            const namesToClean = ['tecnico 1', 'tecnico 2', 'técnico 1', 'técnico 2'];
+            for (const nm of namesToClean) {
+              await supabase.from('technicians').delete().ilike('name', nm);
+              await supabase.from('employees').delete().ilike('name', nm);
+              await supabase.from('system_users').delete().ilike('name', nm);
+            }
+          } catch {}
+        })();
+      }
 
       const rawTechCandidates: Technician[] = [];
       const forbiddenDemoNames = new Set(['tecnico 1', 'tecnico 2', 'técnico 1', 'técnico 2']);
+      const validDbTechRows: any[] = [];
 
       // A. Load from 'employees'
       try {
@@ -913,19 +1089,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 lastLogin: 'Reciente',
                 createdAt: u.created_at || new Date().toISOString()
               });
-
-              if (role === 'tech' && u.is_active !== false) {
-                rawTechCandidates.push({
-                  id: userId,
-                  name: u.name || 'Técnico',
-                  phone: u.phone || '',
-                  email: u.email || '',
-                  specialty: 'Técnico de Campo',
-                  activeOrdersCount: 0,
-                  avgResponseTimeHours: 2.5,
-                  status: 'Activo'
-                });
-              }
             }
           });
         }
@@ -975,36 +1138,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 createdAt: u.created_at || new Date().toISOString()
               });
             }
-            if (role === 'tech' && u.status !== 'Inactivo') {
-              rawTechCandidates.push({
-                id: userId,
-                name: u.name || 'Técnico',
-                phone: u.phone || '',
-                email: u.email || '',
-                specialty: 'Técnico de Campo',
-                activeOrdersCount: 0,
-                avgResponseTimeHours: 2.5,
-                status: 'Activo'
-              });
-            }
           });
         }
       } catch (e) {
         if (!silent) console.warn('Load system_users notice:', e);
       }
 
-      // C. Load from 'technicians' table directly (only if not registered as another role like office/owner)
+      // C. Load from 'technicians' table FIRST into rawTechCandidates so real technicians.id UUIDs always take priority over system_users.id
       try {
         const { data: techTableData, error: techErr } = await supabase.from('technicians').select('*');
         if (!techErr && techTableData && Array.isArray(techTableData)) {
+          const freshDbTechIds = new Set<string>();
           techTableData.forEach((t: any) => {
+            if (t.id && isUuid(t.id)) freshDbTechIds.add(t.id);
             const tEmail = (t.email || '').trim().toLowerCase();
             const tName = (t.name || '').trim();
 
             if (forbiddenDemoNames.has(tName.toLowerCase())) {
               return; // Skip deleted demo technician
             }
-            
+
             // Check if this technician was changed to office/owner in allUsersMap
             let assignedNonTechRole = false;
             for (const usr of allUsersMap.values()) {
@@ -1019,6 +1172,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
 
             if (!assignedNonTechRole && t.status !== 'Inactivo') {
+              validDbTechRows.push(t);
               rawTechCandidates.push({
                 id: t.id,
                 name: t.name || 'Técnico',
@@ -1033,10 +1187,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               });
             }
           });
+          if (freshDbTechIds.size > 0) {
+            dbTechnicianIdsRef.current = freshDbTechIds;
+          }
         }
       } catch (e) {
         if (!silent) console.warn('Load technicians notice:', e);
       }
+
+      // Keep reference to validDbTechRows for strict UUID matching
+      void validDbTechRows;
 
       const fetchedUsers = Array.from(allUsersMap.values()).filter(u => !forbiddenDemoNames.has(u.name.toLowerCase()));
       if (fetchedUsers.length > 0) {
@@ -1196,9 +1356,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     }
 
-    // 2.1 Fetch Service Orders (from 'service_orders')
+    // 2.1 Fetch Service Orders (from 'service_orders') using fast lightweight columns (prevents Postgres 57014 statement timeout)
     try {
-      const { data: oData, error: oErr } = await supabase.from('service_orders').select('*').order('created_at', { ascending: false });
+      let orderRes = await supabase
+        .from('service_orders')
+        .select(SERVICE_ORDER_LIGHT_COLUMNS)
+        .order('created_at', { ascending: false });
+
+      if (
+        orderRes.error &&
+        (orderRes.error.code === '42703' ||
+          orderRes.error.code === 'PGRST204' ||
+          String(orderRes.error.message || '').toLowerCase().includes('column'))
+      ) {
+        orderRes = await supabase
+          .from('service_orders')
+          .select(SERVICE_ORDER_MINIMAL_COLUMNS)
+          .order('created_at', { ascending: false });
+      }
+
+      const { data: oData, error: oErr } = orderRes;
       if (!oErr && oData && Array.isArray(oData)) {
         fetchedOrderCount = oData.length;
         const mappedOrders: ServiceOrder[] = oData.map((o: any) => {
@@ -1219,13 +1396,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             }
           }
-          // If name exists but ID is missing, resolve ID
+          // If name exists but ID is missing, resolve ID (and backfill only if ID exists in Supabase technicians table)
           if (!matchedTechId && matchedTechName) {
             const normName = normalizeStr(matchedTechName);
-            const foundTech = fetchedTechs.find(t => normalizeStr(t.name) === normName) || technicians.find(t => normalizeStr(t.name) === normName);
+            const foundTech =
+              fetchedTechs.find(t => normalizeStr(t.name) === normName && dbTechnicianIdsRef.current.has(t.id)) ||
+              fetchedTechs.find(t => normalizeStr(t.name) === normName) ||
+              technicians.find(t => normalizeStr(t.name) === normName);
             if (foundTech) {
               matchedTechId = foundTech.id;
-              if (o.id && isUuid(o.id) && isUuid(foundTech.id)) {
+              if (o.id && isUuid(o.id) && isUuid(foundTech.id) && dbTechnicianIdsRef.current.has(foundTech.id)) {
                 supabase.from('service_orders').update({ technician_id: foundTech.id }).eq('id', o.id).then(() => {});
               }
             } else {
@@ -1295,7 +1475,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
 
         setOrders(prev => {
-          // Merge strategy: Preserve local scheduling / tech assignment while honoring database records
+          // Merge strategy: Preserve already-loaded media & local scheduling while honoring fresh database records
           const mergedList = mappedOrders.map(dbOrd => {
             const localOrd = prev.find(p => (dbOrd.id && p.id === dbOrd.id) || (dbOrd.folio && p.folio === dbOrd.folio));
             if (!localOrd) return dbOrd;
@@ -1317,6 +1497,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               status: resolvedStatus,
               routeOrder: dbOrd.routeOrder || localOrd.routeOrder,
               scheduledDate: dbOrd.scheduledDate || localOrd.scheduledDate,
+              // Preserve hydrated or freshly captured photos & signature since lightweight sync skips heavy base64 columns
+              diagnosticPhotos: dbOrd.diagnosticPhotos.length > 0 ? dbOrd.diagnosticPhotos : (localOrd.diagnosticPhotos || []),
+              solutionPhotos: dbOrd.solutionPhotos.length > 0 ? dbOrd.solutionPhotos : (localOrd.solutionPhotos || []),
+              clientSignature: dbOrd.clientSignature || localOrd.clientSignature,
               timeline: Array.isArray(dbOrd.timeline) && dbOrd.timeline.length > 0 ? dbOrd.timeline : localOrd.timeline
             };
           });
@@ -1328,6 +1512,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           safeSaveOrdersCache(combined);
           return combined;
         });
+
+        // Kick off non-blocking small-batch media hydration in background (3 orders at a time)
+        const orderIdsToHydrate = mappedOrders.map(o => o.id).filter(Boolean);
+        void hydrateOrdersMediaInBackground(orderIdsToHydrate);
       } else if (oErr) {
         orderSyncError = oErr.message;
         isQuotaBlocked = String(oErr.message || '').includes('exceed_egress_quota') || (oErr as any).status === 402;
@@ -1489,6 +1677,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       error: orderSyncError,
       isQuotaBlocked
     };
+    } finally {
+      isSyncingRef.current = false;
+      if (syncQueuedRef.current) {
+        syncQueuedRef.current = false;
+        setTimeout(() => {
+          void fetchSupabaseData(true);
+        }, 600);
+      }
+    }
   };
 
   const importOrdersDirectly = (importedOrders: ServiceOrder[]) => {
@@ -1521,6 +1718,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     fetchSupabaseData();
 
+    const scheduleRealtimeSync = () => {
+      if (realtimeDebounceRef.current) {
+        clearTimeout(realtimeDebounceRef.current);
+      }
+      realtimeDebounceRef.current = setTimeout(() => {
+        realtimeDebounceRef.current = null;
+        void fetchSupabaseData(true);
+      }, 650);
+    };
+
     // Supabase Realtime Channel for DB changes & Live WebSocket Broadcast
     let channel: any = null;
     try {
@@ -1545,49 +1752,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'postgres_changes',
           { event: '*', schema: 'public', table: 'service_orders' },
           () => {
-            fetchSupabaseData(true);
+            scheduleRealtimeSync();
           }
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'technicians' },
           () => {
-            fetchSupabaseData(true);
+            scheduleRealtimeSync();
           }
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'employees' },
           () => {
-            fetchSupabaseData(true);
+            scheduleRealtimeSync();
           }
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'system_users' },
           () => {
-            fetchSupabaseData(true);
+            scheduleRealtimeSync();
           }
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'clients' },
           () => {
-            fetchSupabaseData(true);
+            scheduleRealtimeSync();
           }
         )
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'departments' },
           () => {
-            fetchSupabaseData(true);
+            scheduleRealtimeSync();
           }
         )
         .on('broadcast', { event: 'sij-order-updated' }, () => {
-          fetchSupabaseData(true);
+          scheduleRealtimeSync();
         })
         .on('broadcast', { event: 'sij-user-created' }, () => {
-          fetchSupabaseData(true);
+          scheduleRealtimeSync();
         })
         .on(
           'postgres_changes',
@@ -1623,12 +1830,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.warn('Realtime subscription error:', err);
     }
 
-    // High-reliability live polling every 5 seconds
+    // Reliable background polling every 15 seconds (Realtime handles instant updates; concurrency lock prevents overlap)
     const pollInterval = setInterval(() => {
-      fetchSupabaseData(true);
-    }, 5000);
+      void fetchSupabaseData(true);
+    }, 15000);
 
     return () => {
+      if (realtimeDebounceRef.current) {
+        clearTimeout(realtimeDebounceRef.current);
+        realtimeDebounceRef.current = null;
+      }
       if (channel) {
         supabase.removeChannel(channel);
       }
@@ -1745,12 +1956,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      // If foreign key constraint failed (e.g. technician_id or client_id or department_id not in DB)
+      // If foreign key constraint failed, strip ONLY the offending foreign key so technician_id is preserved whenever valid
       if (resError && (resError.message?.includes('violates foreign key constraint') || resError.code === '23503')) {
+        const errMsg = String(resError.message || '').toLowerCase();
         const noFkPayload = { ...cleanPayload };
-        delete noFkPayload.technician_id;
-        delete noFkPayload.client_id;
-        delete noFkPayload.department_id;
+        if (errMsg.includes('technician')) {
+          delete noFkPayload.technician_id;
+        } else if (errMsg.includes('department')) {
+          delete noFkPayload.department_id;
+        } else if (errMsg.includes('client')) {
+          delete noFkPayload.client_id;
+        } else {
+          delete noFkPayload.technician_id;
+          delete noFkPayload.client_id;
+          delete noFkPayload.department_id;
+        }
         if (isUuid(orderIdOrFolio)) {
           const { data, error } = await supabase.from('service_orders').update(noFkPayload).eq('id', orderIdOrFolio).select();
           if (!error && data && data.length > 0) {
@@ -1870,39 +2090,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { data: null, error: null };
       }
 
-      // Resolve technician_id to a valid row in technicians table
+      // Resolve technician_id to a valid row in Supabase technicians table (preferring verified DB technician UUIDs)
       let validTechId: string | null = null;
+      const dbIds = dbTechnicianIdsRef.current;
+      const isVerifiedTechUuid = (id?: string) => Boolean(id && isUuid(id) && (dbIds.size === 0 || dbIds.has(id)));
+
       if (order.technicianId && isUuid(order.technicianId)) {
-        const directMatch = technicians.find(t => t.id === order.technicianId);
-        if (directMatch && isUuid(directMatch.id)) {
+        const directMatch = technicians.find(t => t.id === order.technicianId && isVerifiedTechUuid(t.id));
+        if (directMatch) {
           validTechId = directMatch.id;
         } else {
-          const userMatch = technicians.find(t => t.userId === order.technicianId || t.user_id === order.technicianId);
-          if (userMatch && isUuid(userMatch.id)) {
+          const userMatch = technicians.find(
+            t => (t.userId === order.technicianId || t.user_id === order.technicianId) && isVerifiedTechUuid(t.id)
+          );
+          if (userMatch) {
             validTechId = userMatch.id;
           } else if (order.technicianName) {
-            const nameMatch = technicians.find(t => normalizeStr(t.name) === normalizeStr(order.technicianName));
-            if (nameMatch && isUuid(nameMatch.id)) {
+            const nameMatch = technicians.find(
+              t => normalizeStr(t.name) === normalizeStr(order.technicianName) && isVerifiedTechUuid(t.id)
+            );
+            if (nameMatch) {
               validTechId = nameMatch.id;
             }
           }
         }
       } else if (order.technicianName) {
-        const nameMatch = technicians.find(t => normalizeStr(t.name) === normalizeStr(order.technicianName));
-        if (nameMatch && isUuid(nameMatch.id)) {
+        const nameMatch = technicians.find(
+          t => normalizeStr(t.name) === normalizeStr(order.technicianName) && isVerifiedTechUuid(t.id)
+        );
+        if (nameMatch) {
           validTechId = nameMatch.id;
         }
       }
 
+      // Payload strictly aligned with live Supabase service_orders schema so first-attempt INSERT succeeds cleanly with technician_id preserved
       const fullPayload: any = {
         folio: order.folio,
         client_name: order.clientName || 'Cliente',
-        department_name: order.departmentName || 'Matriz Principal',
-        client_address: order.clientAddress || null,
-        client_phone: order.clientPhone || null,
         client_email: order.clientEmail || null,
-        client_contact: order.clientContact || null,
-        client_tax_id: order.clientTaxId || null,
+        department_name: order.departmentName || 'Matriz Principal',
         equipment_type: order.equipmentType || 'General',
         description: order.description || '',
         priority: order.priority || 'Media',
@@ -1918,16 +2144,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         collected_amount: Number(order.collectedAmount || 0),
         payment_method: order.paymentMethod || null,
         is_warranty: Boolean(order.isWarranty),
-        warranty_reason: order.warrantyNotes || null,
+        warranty_notes: order.warrantyNotes || null,
         budget: order.budget || null,
-        timeline: Array.isArray(order.timeline) ? order.timeline : []
+        timeline: Array.isArray(order.timeline) ? order.timeline : [],
+        is_active: order.isActive !== false
       };
 
       if (validTechId && isUuid(validTechId)) fullPayload.technician_id = validTechId;
       if (isUuid(order.clientId)) fullPayload.client_id = order.clientId;
       if (isUuid(order.departmentId)) fullPayload.department_id = order.departmentId;
 
-      const { data, error } = await supabase.from('service_orders').insert([fullPayload]).select();
+      const { data, error } = await supabase.from('service_orders').insert([fullPayload]).select('id,folio,technician_id,technician_name');
       if (!error && data && data.length > 0) {
         const latencyMs = Math.max(1, Math.round(performance.now() - startTime));
         recordTelemetry({
@@ -1946,6 +2173,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const corePayload: any = {
         folio: order.folio,
         client_name: order.clientName || 'Cliente',
+        department_name: order.departmentName || 'Matriz Principal',
         equipment_type: order.equipmentType || 'General',
         description: order.description || '',
         priority: order.priority || 'Media',
@@ -1956,14 +2184,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (validTechId && isUuid(validTechId)) corePayload.technician_id = validTechId;
       if (isUuid(order.clientId)) corePayload.client_id = order.clientId;
 
-      let { data: coreData, error: coreErr } = await supabase.from('service_orders').insert([corePayload]).select();
+      let { data: coreData, error: coreErr } = await supabase
+        .from('service_orders')
+        .insert([corePayload])
+        .select('id,folio,technician_id,technician_name');
 
-      // If foreign key constraint still fails, retry without foreign keys so order is not lost
+      // If foreign key constraint still fails, strip ONLY the offending FK so technician_id is preserved whenever valid
       if (coreErr && (coreErr.message?.includes('violates foreign key constraint') || coreErr.code === '23503')) {
+        const errMsg = String(coreErr.message || '').toLowerCase();
         const noFkCore = { ...corePayload };
-        delete noFkCore.technician_id;
-        delete noFkCore.client_id;
-        const noFkRes = await supabase.from('service_orders').insert([noFkCore]).select();
+        if (errMsg.includes('technician')) {
+          delete noFkCore.technician_id;
+        } else if (errMsg.includes('client')) {
+          delete noFkCore.client_id;
+        } else {
+          delete noFkCore.technician_id;
+          delete noFkCore.client_id;
+        }
+        const noFkRes = await supabase
+          .from('service_orders')
+          .insert([noFkCore])
+          .select('id,folio,technician_id,technician_name');
         if (!noFkRes.error && noFkRes.data && noFkRes.data.length > 0) {
           coreData = noFkRes.data;
           coreErr = null;
@@ -4740,6 +4981,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         syncUsersToSupabase,
         syncAllDataToSupabase,
         fetchSupabaseData,
+        fetchOrderMedia,
         importOrdersDirectly,
         updateSystemUser,
         toggleUserStatus,

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { normalizeRole } from '../../types';
 import {
@@ -32,7 +32,8 @@ export const ClientPortalView: React.FC = () => {
     rejectBudget,
     clearSampleData,
     selectedClientOrderFolio,
-    setSelectedClientOrderFolio
+    setSelectedClientOrderFolio,
+    fetchOrderMedia
   } = useApp();
 
   const isClientRole = normalizeRole(currentUser?.role) === 'client';
@@ -69,6 +70,12 @@ export const ClientPortalView: React.FC = () => {
     clientOrders.find(
       o => (o.folio || '').toLowerCase() === (selectedFolio || '').toLowerCase()
     ) || clientOrders[0];
+
+  useEffect(() => {
+    if (currentOrder?.id) {
+      void fetchOrderMedia(currentOrder.id);
+    }
+  }, [currentOrder?.id]);
 
   const budget = currentOrder?.budget;
 

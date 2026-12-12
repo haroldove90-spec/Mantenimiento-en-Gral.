@@ -50,13 +50,36 @@ export const InspectionDiagnosticsModal: React.FC<{
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  // Track which order was initialized so background Supabase syncs NEVER wipe what the technician is typing or uploading
+  const initializedOrderIdRef = useRef<string | null>(null);
+  const hasUserDeletedPhotoRef = useRef<boolean>(false);
+
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) {
+      initializedOrderIdRef.current = null;
+      hasUserDeletedPhotoRef.current = false;
+      return;
+    }
+    if (initializedOrderIdRef.current !== order.id) {
+      initializedOrderIdRef.current = order.id;
+      hasUserDeletedPhotoRef.current = false;
       setNotes(order.diagnosticNotes || '');
       setPhotos(order.diagnosticPhotos || []);
       setRequestedParts(order.requestedParts || []);
     }
-  }, [isOpen, order]);
+  }, [isOpen, order.id]);
+
+  // If previously saved photos finish hydrating from Supabase after modal opens, merge them without erasing newly added photos or notes
+  useEffect(() => {
+    if (!isOpen || initializedOrderIdRef.current !== order.id || hasUserDeletedPhotoRef.current) return;
+    const incoming = order.diagnosticPhotos || [];
+    if (incoming.length === 0) return;
+    setPhotos(prev => {
+      const existing = new Set(prev);
+      const missing = incoming.filter(p => !existing.has(p));
+      return missing.length > 0 ? [...missing, ...prev] : prev;
+    });
+  }, [isOpen, order.id, order.diagnosticPhotos]);
 
   // Clean up live stream on unmount or close
   useEffect(() => {
@@ -501,7 +524,10 @@ export const InspectionDiagnosticsModal: React.FC<{
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPhotos(photos.filter((_, i) => i !== idx))}
+                          onClick={() => {
+                            hasUserDeletedPhotoRef.current = true;
+                            setPhotos(photos.filter((_, i) => i !== idx));
+                          }}
                           className="bg-rose-600 hover:bg-rose-700 text-white p-1.5 rounded-lg shadow-sm cursor-pointer"
                           title="Eliminar foto"
                         >

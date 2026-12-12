@@ -63,8 +63,15 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, isOpen, o
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  const initializedOrderIdRef = React.useRef<string | null>(null);
+
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) {
+      initializedOrderIdRef.current = null;
+      return;
+    }
+    if (initializedOrderIdRef.current !== order.id) {
+      initializedOrderIdRef.current = order.id;
       setClientName(order.clientName || '');
       setDepartmentName(order.departmentName || '');
       setClientPhone(order.clientPhone || '');
@@ -84,7 +91,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, isOpen, o
       setIsActive(order.isActive !== false);
       setFeedback(null);
     }
-  }, [isOpen, order]);
+  }, [isOpen, order.id]);
 
   // Deduplicate technicians list and merge tech users from systemUsers
   const uniqueTechs: Technician[] = useMemo(() => {

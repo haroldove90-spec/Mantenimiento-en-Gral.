@@ -647,6 +647,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const dbTechnicianIdsRef = useRef<Set<string>>(new Set());
   const hydratedMediaIdsRef = useRef<Set<string>>(new Set());
   const mediaHydrationRunningRef = useRef<boolean>(false);
+  const recentlySavedOrderIdsRef = useRef<Map<string, number>>(new Map());
 
   const formatFullDateTime = (date = new Date()): string => {
     const days = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -1482,7 +1483,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
             const resolvedTechName = dbOrd.technicianName || localOrd.technicianName;
             const resolvedTechId = dbOrd.technicianId || localOrd.technicianId;
-            const resolvedStatus = dbOrd.status || localOrd.status;
+            const recentlySavedAt = recentlySavedOrderIdsRef.current.get(dbOrd.id) || 0;
+            const isRecentlySaved = Date.now() - recentlySavedAt < 8000;
+            const resolvedStatus = isRecentlySaved ? (localOrd.status || dbOrd.status) : (dbOrd.status || localOrd.status);
 
             return {
               ...dbOrd,
@@ -1497,10 +1500,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               status: resolvedStatus,
               routeOrder: dbOrd.routeOrder || localOrd.routeOrder,
               scheduledDate: dbOrd.scheduledDate || localOrd.scheduledDate,
+              // Protect freshly saved diagnostic/solution notes & parts if an in-flight poll returned a pre-save snapshot
+              diagnosticNotes: isRecentlySaved ? (localOrd.diagnosticNotes || dbOrd.diagnosticNotes) : (dbOrd.diagnosticNotes || localOrd.diagnosticNotes),
+              solutionNotes: isRecentlySaved ? (localOrd.solutionNotes || dbOrd.solutionNotes) : (dbOrd.solutionNotes || localOrd.solutionNotes),
+              requestedParts: isRecentlySaved && localOrd.requestedParts.length > 0 ? localOrd.requestedParts : (dbOrd.requestedParts.length > 0 ? dbOrd.requestedParts : localOrd.requestedParts),
               // Preserve hydrated or freshly captured photos & signature since lightweight sync skips heavy base64 columns
-              diagnosticPhotos: dbOrd.diagnosticPhotos.length > 0 ? dbOrd.diagnosticPhotos : (localOrd.diagnosticPhotos || []),
-              solutionPhotos: dbOrd.solutionPhotos.length > 0 ? dbOrd.solutionPhotos : (localOrd.solutionPhotos || []),
-              clientSignature: dbOrd.clientSignature || localOrd.clientSignature,
+              diagnosticPhotos: isRecentlySaved
+                ? (localOrd.diagnosticPhotos || [])
+                : (dbOrd.diagnosticPhotos.length > 0 ? dbOrd.diagnosticPhotos : (localOrd.diagnosticPhotos || [])),
+              solutionPhotos: isRecentlySaved
+                ? (localOrd.solutionPhotos || [])
+                : (dbOrd.solutionPhotos.length > 0 ? dbOrd.solutionPhotos : (localOrd.solutionPhotos || [])),
+              clientSignature: isRecentlySaved
+                ? (localOrd.clientSignature || dbOrd.clientSignature)
+                : (dbOrd.clientSignature || localOrd.clientSignature),
               timeline: Array.isArray(dbOrd.timeline) && dbOrd.timeline.length > 0 ? dbOrd.timeline : localOrd.timeline
             };
           });
@@ -1939,7 +1952,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let resError: any = null;
 
       if (isUuid(orderIdOrFolio)) {
-        const { data, error } = await supabase.from('service_orders').update(cleanPayload).eq('id', orderIdOrFolio).select();
+        const { data, error } = await supabase.from('service_orders').update(cleanPayload).eq('id', orderIdOrFolio).select('id,folio,status');
         if (!error && data && data.length > 0) {
           resData = data;
         } else {
@@ -1947,7 +1960,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
       if (!resData && folio) {
-        const { data, error } = await supabase.from('service_orders').update(cleanPayload).eq('folio', folio).select();
+        const { data, error } = await supabase.from('service_orders').update(cleanPayload).eq('folio', folio).select('id,folio,status');
         if (!error && data && data.length > 0) {
           resData = data;
           resError = null;
@@ -1972,14 +1985,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           delete noFkPayload.department_id;
         }
         if (isUuid(orderIdOrFolio)) {
-          const { data, error } = await supabase.from('service_orders').update(noFkPayload).eq('id', orderIdOrFolio).select();
+          const { data, error } = await supabase.from('service_orders').update(noFkPayload).eq('id', orderIdOrFolio).select('id,folio,status');
           if (!error && data && data.length > 0) {
             resData = data;
             resError = null;
           }
         }
         if (!resData && folio) {
-          const { data, error } = await supabase.from('service_orders').update(noFkPayload).eq('folio', folio).select();
+          const { data, error } = await supabase.from('service_orders').update(noFkPayload).eq('folio', folio).select('id,folio,status');
           if (!error && data && data.length > 0) {
             resData = data;
             resError = null;
@@ -1997,14 +2010,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         delete noStatusPayload.technician_id;
         if (isUuid(orderIdOrFolio)) {
-          const { data, error } = await supabase.from('service_orders').update(noStatusPayload).eq('id', orderIdOrFolio).select();
+          const { data, error } = await supabase.from('service_orders').update(noStatusPayload).eq('id', orderIdOrFolio).select('id,folio,status');
           if (!error && data && data.length > 0) {
             resData = data;
             resError = null;
           }
         }
         if (!resData && folio) {
-          const { data, error } = await supabase.from('service_orders').update(noStatusPayload).eq('folio', folio).select();
+          const { data, error } = await supabase.from('service_orders').update(noStatusPayload).eq('folio', folio).select('id,folio,status');
           if (!error && data && data.length > 0) {
             resData = data;
             resError = null;
@@ -2021,14 +2034,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (Object.keys(minimalPayload).length > 0) {
           if (isUuid(orderIdOrFolio)) {
-            const { data, error } = await supabase.from('service_orders').update(minimalPayload).eq('id', orderIdOrFolio).select();
+            const { data, error } = await supabase.from('service_orders').update(minimalPayload).eq('id', orderIdOrFolio).select('id,folio,status');
             if (!error && data && data.length > 0) {
               resData = data;
               resError = null;
             }
           }
           if (!resData && folio) {
-            const { data, error } = await supabase.from('service_orders').update(minimalPayload).eq('folio', folio).select();
+            const { data, error } = await supabase.from('service_orders').update(minimalPayload).eq('folio', folio).select('id,folio,status');
             if (!error && data && data.length > 0) {
               resData = data;
               resError = null;
@@ -2909,6 +2922,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     requestedParts: RequestedPart[];
   }) => {
     const nowStr = new Date().toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' });
+    hydratedMediaIdsRef.current.add(orderId);
+    recentlySavedOrderIdsRef.current.set(orderId, Date.now());
 
     let updatedOrderObj: ServiceOrder | null = null;
 
@@ -3197,6 +3212,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     signature?: string;
   }) => {
     const nowStr = new Date().toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' });
+    hydratedMediaIdsRef.current.add(orderId);
+    recentlySavedOrderIdsRef.current.set(orderId, Date.now());
 
     setOrders(prev =>
       prev.map(ord => {

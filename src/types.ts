@@ -15,16 +15,6 @@ export const normalizeRole = (rawRole: any): 'owner' | 'office' | 'tech' | 'clie
     return 'tech';
   }
   if (
-    str === 'office' ||
-    str.includes('oficin') ||
-    str.includes('recepc') ||
-    str.includes('administrativ') ||
-    str === 'secretaria' ||
-    str === 'despacho'
-  ) {
-    return 'office';
-  }
-  if (
     str === 'owner' ||
     str.includes('dueñ') ||
     str.includes('duen') ||
@@ -33,6 +23,16 @@ export const normalizeRole = (rawRole: any): 'owner' | 'office' | 'tech' | 'clie
     str === 'director'
   ) {
     return 'owner';
+  }
+  if (
+    str === 'office' ||
+    str.includes('oficin') ||
+    str.includes('recepc') ||
+    str.includes('administra') ||
+    str === 'secretaria' ||
+    str === 'despacho'
+  ) {
+    return 'office';
   }
   return 'client';
 };

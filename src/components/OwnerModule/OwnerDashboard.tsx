@@ -82,9 +82,7 @@ export const OwnerDashboard: React.FC = () => {
     specialty?: string;
   } | null>(null);
 
-  const canManageEmployees = !currentUser || normalizeRole(currentUser.role) === 'owner';
-  const rawTab = ownerSubTab === 'users' ? 'employees' : ownerSubTab;
-  const activeTab = !canManageEmployees && rawTab === 'employees' ? 'analytics' : rawTab;
+  const activeTab = ownerSubTab === 'users' ? 'employees' : ownerSubTab;
   const setActiveTab = setOwnerSubTab;
 
   // Filter state for Financial Reports
@@ -650,7 +648,7 @@ export const OwnerDashboard: React.FC = () => {
           { id: 'analytics', label: 'Analítica & Cobranza', icon: BarChart3 },
           { id: 'financials', label: 'Reportes Financieros', icon: FileSpreadsheet },
           { id: 'services', label: 'Catálogo de Servicios', icon: Layers },
-          ...(canManageEmployees ? [{ id: 'employees', label: 'Gestión de Empleados', count: systemUsers.length, icon: Users }] : []),
+          { id: 'employees', label: 'Gestión de Empleados', count: systemUsers.length, icon: Users },
           { id: 'clients', label: 'Directorio de Clientes', count: clients.length, icon: Building2 },
           { id: 'database', label: '🗄️ Base de Datos Supabase (Acceso & Pago)', icon: Database, isSpecial: true }
         ].map(tab => {
@@ -1014,7 +1012,7 @@ export const OwnerDashboard: React.FC = () => {
       )}
 
       {/* ------------------- TAB 3: GESTIÓN DE EMPLEADOS ------------------- */}
-      {activeTab === 'employees' && canManageEmployees && (
+      {activeTab === 'employees' && (
         <div className="space-y-6">
           <div className="bg-white border border-slate-200 p-5 rounded-3xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>

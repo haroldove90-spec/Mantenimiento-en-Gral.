@@ -91,7 +91,8 @@ export const Navbar: React.FC<{ onOpenCreateModal?: () => void }> = ({ onOpenCre
   };
 
   const userRole = currentUser?.role ? normalizeRole(currentUser.role) : undefined;
-  const canSeeOwner = !userRole || userRole === 'owner';
+  const canSeeOwner = userRole === 'owner';
+  const canSeeEmployeesModule = userRole === 'owner' && activeRole !== 'office';
   const canSeeOffice = !userRole || userRole === 'owner' || userRole === 'office';
   const canSeeTech = !userRole || userRole === 'owner' || userRole === 'office' || userRole === 'tech';
   const canSeeClient = !userRole || userRole === 'owner' || userRole === 'client';
@@ -203,21 +204,23 @@ export const Navbar: React.FC<{ onOpenCreateModal?: () => void }> = ({ onOpenCre
                 <span className="text-left leading-tight">Catálogo de Servicios</span>
               </button>
 
-              <button
-                id="role-btn-owner-employees"
-                onClick={() => {
-                  setActiveRole('owner');
-                  setOwnerSubTab('employees');
-                }}
-                className={`w-full flex items-center space-x-3 px-3.5 py-2 rounded-xl text-xs font-semibold text-left transition-all cursor-pointer ${
-                  activeRole === 'owner' && (ownerSubTab === 'employees' || ownerSubTab === 'users')
-                    ? 'bg-sij-orange text-white shadow-md font-bold'
-                    : 'text-white/80 hover:text-white hover:bg-white/10'
-                }`}
-              >
-                <Users className="w-4 h-4 shrink-0 text-sij-cyan" />
-                <span className="text-left leading-tight">Gestión de Empleados</span>
-              </button>
+              {canSeeEmployeesModule && (
+                <button
+                  id="role-btn-owner-employees"
+                  onClick={() => {
+                    setActiveRole('owner');
+                    setOwnerSubTab('employees');
+                  }}
+                  className={`w-full flex items-center space-x-3 px-3.5 py-2 rounded-xl text-xs font-semibold text-left transition-all cursor-pointer ${
+                    activeRole === 'owner' && (ownerSubTab === 'employees' || ownerSubTab === 'users')
+                      ? 'bg-sij-orange text-white shadow-md font-bold'
+                      : 'text-white/80 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  <Users className="w-4 h-4 shrink-0 text-sij-cyan" />
+                  <span className="text-left leading-tight">Gestión de Empleados</span>
+                </button>
+              )}
 
               <button
                 id="role-btn-owner-clients"
@@ -711,17 +714,19 @@ export const Navbar: React.FC<{ onOpenCreateModal?: () => void }> = ({ onOpenCre
               <span className="text-[9px] truncate w-full">Finanzas</span>
             </button>
 
-            <button
-              onClick={() => setOwnerSubTab('employees')}
-              className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-all ${
-                ownerSubTab === 'employees' || ownerSubTab === 'users'
-                  ? 'bg-sij-orange text-white font-bold shadow-xs'
-                  : 'text-slate-300 hover:text-white hover:bg-white/10'
-              }`}
-            >
-              <Users className="w-4 h-4 mb-0.5 text-sij-cyan" />
-              <span className="text-[9px] truncate w-full">Empleados</span>
-            </button>
+            {canSeeEmployeesModule && (
+              <button
+                onClick={() => setOwnerSubTab('employees')}
+                className={`flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-all ${
+                  ownerSubTab === 'employees' || ownerSubTab === 'users'
+                    ? 'bg-sij-orange text-white font-bold shadow-xs'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <Users className="w-4 h-4 mb-0.5 text-sij-cyan" />
+                <span className="text-[9px] truncate w-full">Empleados</span>
+              </button>
+            )}
 
             <button
               onClick={() => setOwnerSubTab('clients')}

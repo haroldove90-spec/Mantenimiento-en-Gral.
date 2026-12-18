@@ -3,10 +3,11 @@ import { useApp, deduplicateTechnicians } from '../../context/AppContext';
 import { BarChart3, Clock, CheckCircle2, Building, Wrench, Calendar, TrendingUp, Trash2, AlertTriangle, Plus, Edit3, Power, X, Save } from 'lucide-react';
 import { ConfirmDeleteModal } from '../ConfirmDeleteModal';
 import { EditOrderModal } from './EditOrderModal';
-import { ServiceOrder, Technician } from '../../types';
+import { ServiceOrder, Technician, normalizeRole } from '../../types';
 
 export const ReportsAndMetrics: React.FC = () => {
-  const { orders, clients, technicians, deleteOrder, deleteTechnician, toggleTechStatus, addTechnician, updateTechnician } = useApp();
+  const { orders, clients, technicians, currentUser, activeRole, deleteOrder, deleteTechnician, toggleTechStatus, addTechnician, updateTechnician } = useApp();
+  const canManageStaff = normalizeRole(currentUser?.role) === 'owner' && activeRole !== 'office';
   const [selectedClientId, setSelectedClientId] = useState<string>('all');
 
   const activeTechnicians = deduplicateTechnicians(technicians).filter(
@@ -132,18 +133,20 @@ export const ReportsAndMetrics: React.FC = () => {
             <Wrench className="w-4 h-4 text-purple-600" />
             <span>Técnicos de Campo & Rendimiento ({activeTechnicians.length})</span>
           </h4>
-          <button
-            onClick={handleOpenAddTech}
-            className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl transition-colors flex items-center space-x-1.5 shadow-xs cursor-pointer active:scale-95"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Nuevo Técnico</span>
-          </button>
+          {canManageStaff && (
+            <button
+              onClick={handleOpenAddTech}
+              className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl transition-colors flex items-center space-x-1.5 shadow-xs cursor-pointer active:scale-95"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Nuevo Técnico</span>
+            </button>
+          )}
         </div>
 
         {activeTechnicians.length === 0 ? (
           <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-slate-400 text-xs font-medium">
-            No hay técnicos registrados. Agrega nuevos técnicos con el botón "+ Nuevo Técnico".
+            No hay técnicos registrados actualmente.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -178,43 +181,45 @@ export const ReportsAndMetrics: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Admin Action Buttons for Technician */}
-                    <div className="flex items-center space-x-1">
-                      <button
-                        onClick={() => handleOpenEditTech(tech)}
-                        className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
-                        title="Editar técnico"
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
+                    {/* Admin Action Buttons for Technician (disabled in Oficina / Admin role) */}
+                    {canManageStaff && (
+                      <div className="flex items-center space-x-1">
+                        <button
+                          onClick={() => handleOpenEditTech(tech)}
+                          className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                          title="Editar técnico"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
 
-                      <button
-                        onClick={() => toggleTechStatus(tech.id)}
-                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                          isInactive
-                            ? 'text-emerald-600 hover:bg-emerald-50'
-                            : 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
-                        }`}
-                        title={isInactive ? 'Reactivar técnico' : 'Desactivar técnico'}
-                      >
-                        <Power className="w-4 h-4" />
-                      </button>
+                        <button
+                          onClick={() => toggleTechStatus(tech.id)}
+                          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                            isInactive
+                              ? 'text-emerald-600 hover:bg-emerald-50'
+                              : 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
+                          }`}
+                          title={isInactive ? 'Reactivar técnico' : 'Desactivar técnico'}
+                        >
+                          <Power className="w-4 h-4" />
+                        </button>
 
-                      <button
-                        onClick={() =>
-                          handleDeleteRequest({
-                            id: tech.id,
-                            type: 'tech',
-                            description: `al técnico ${tech.name} (${tech.specialty || 'General'})`,
-                            name: tech.name
-                          })
-                        }
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                        title="Eliminar técnico de la base de datos"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                        <button
+                          onClick={() =>
+                            handleDeleteRequest({
+                              id: tech.id,
+                              type: 'tech',
+                              description: `al técnico ${tech.name} (${tech.specialty || 'General'})`,
+                              name: tech.name
+                            })
+                          }
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                          title="Eliminar técnico de la base de datos"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-xs">
